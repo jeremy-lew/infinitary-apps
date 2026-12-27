@@ -850,8 +850,10 @@ export async function driveChromePage(input: ChromePageInput): Promise<ChromePag
       };
     },
     resize: async (next) => {
+      console.info(`[size] ${Date.now()} resize asked ${next.width} still ${Boolean(state.still)}`);
       const still = stillDone(state);
       if (still) await still;
+      console.info(`[size] ${Date.now()} resize runs ${next.width} was ${state.size.width} still ${Boolean(state.still)}`);
       if (closed) return;
       if (next.width === state.size.width && next.height === state.size.height) return;
       // Chrome's own bars take part of its window, so the page is sized, never the window.

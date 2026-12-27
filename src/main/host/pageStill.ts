@@ -117,6 +117,7 @@ export async function takeStill(
   });
   const size = state.size;
   state.stillOf = size;
+  console.info(`[size] ${Date.now()} still begins ${size.width}`);
   try {
     const { cssVisualViewport: view } = await send<{
       cssVisualViewport: { pageX: number; pageY: number };
@@ -132,16 +133,19 @@ export async function takeStill(
         scale: STILL_SCALE,
       },
     });
+    console.info(`[size] ${Date.now()} still shot ${size.width} now ${state.size.width}`);
     return state.size === size ? data : undefined;
   } finally {
     // One that stopped waiting for this still ran beside it. A resize was
     // undone as the still ended; a picture may leave the page at the still's scale.
     const beside = state.besideStill.size > 0;
+    console.info(`[size] ${Date.now()} still ends ${size.width} now ${state.size.width} beside ${beside}`);
     if (beside) await Promise.all(state.besideStill);
     if (beside || state.size !== size) await after.layOut().catch(() => undefined);
     // Until the page is drawn at its own scale again, the browser still loses
     // inputs, and a stream's first frame is one scaled down from the still.
     await after.drawn();
+    console.info(`[size] ${Date.now()} still drawn`);
     state.still = undefined;
     done();
     // What the page drew as the still began may have reached the stream at the

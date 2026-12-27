@@ -96,6 +96,7 @@ export class BrowserViews {
    */
   watch(viewer: BrowserViewer, taskId: string, options?: TaskBrowserWatch): { watching: boolean } {
     const browsers = this.browsers();
+    console.info(`[size] ${Date.now()} watch ${JSON.stringify(options)}`);
     if (!browsers) return { watching: false };
     let mine = this.watches.get(viewer);
     if (!mine) {
@@ -121,6 +122,7 @@ export class BrowserViews {
   }
 
   unwatch(viewer: BrowserViewer, taskId: string): void {
+    console.info(`[size] ${Date.now()} unwatch`);
     const mine = this.watches.get(viewer);
     const watch = mine?.get(taskId);
     if (watch) this.endWatch(watch);
@@ -158,10 +160,12 @@ export class BrowserViews {
   /** The room the viewer's maximized view gives the page; only a watch it holds may ask. */
   size(viewer: BrowserViewer, taskId: string, size: TaskBrowserSize | null): void {
     const watch = this.watches.get(viewer)?.get(taskId);
+    console.info(`[size] ${Date.now()} view ${JSON.stringify(size)} watched ${Boolean(watch)}`);
     if (watch) this.browsers()?.sizeView(taskId, watch.sink, size);
   }
 
   private forget(viewer: BrowserViewer): void {
+    console.info(`[size] ${Date.now()} viewer gone`);
     for (const watch of this.watches.get(viewer)?.values() ?? []) this.endWatch(watch);
     this.watches.delete(viewer);
   }

@@ -708,12 +708,23 @@ export async function prepareProtocolPage(page: ProtocolPage, state: ProtocolSta
 
 /** The page is laid out at its own size whatever shows it, at one pixel per point. */
 export function layOut(send: ProtocolSend, state: ProtocolState): Promise<unknown> {
+  const { width, height } = state.size;
+  console.info(`[size] ${Date.now()} layout sent ${width}x${height}`);
   return send("Emulation.setDeviceMetricsOverride", {
-    width: state.size.width,
-    height: state.size.height,
+    width,
+    height,
     deviceScaleFactor: 1,
     mobile: false,
-  });
+  }).then(
+    (done) => {
+      console.info(`[size] ${Date.now()} layout answered ${width}`);
+      return done;
+    },
+    (error) => {
+      console.info(`[size] ${Date.now()} layout refused ${width} ${String(error)}`);
+      throw error;
+    },
+  );
 }
 
 /**

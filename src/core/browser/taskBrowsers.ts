@@ -1717,6 +1717,7 @@ export class TaskBrowsers {
       this.resizing.delete(browser);
       if (this.browsers.get(taskId) !== browser) return;
       const size = this.pageSize(taskId);
+      console.info(`[size] ${Date.now()} pages ${browser.size.width} to ${size.width}x${size.height}`);
       if (sameSize(browser.size, size)) return;
       browser.size = size;
       await Promise.all(
