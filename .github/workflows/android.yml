@@ -160,9 +160,10 @@ jobs:
           RERUN_TESTS: ${{ inputs.fill && github.ref == 'refs/heads/main' && steps.robolectric.outputs.cache-hit != 'true' }}
         run: |
           if [ "$RERUN_TESTS" = true ]; then set -- --rerun; fi
-          ./gradlew --stacktrace :app:testDebugUnitTest --tests '*PendingPageProbe*' "$@" --continue || true
-          mkdir -p ../probe-out && cp -r app/build/test-results/testDebugUnitTest ../probe-out/ || true
-          grep -rhoE 'PROBE[|].*' ../probe-out | sort -u > ../probe-out/probe.txt || true
+          timeout 32m ./gradlew --stacktrace :app:testDebugUnitTest --tests '*PendingPageProbe*' "$@" --continue 2>&1 | grep -vE 'PendingPageProbe|InlineClassHelper' | tail -120 || true
+          mkdir -p ../probe-out && sort -u /tmp/probe-lines.txt > ../probe-out/probe.txt || true
+          wc -l ../probe-out/probe.txt || true
+          grep -E 'PROBE[|](other|stuck)' ../probe-out/probe.txt | cut -c1-7000 | head -14 || true
           grep 'PROBE|smallest' ../probe-out/probe.txt | cut -c1-14000 || true
           grep 'PROBE|shrink' ../probe-out/probe.txt | cut -c1-1500 | tail -3 || true
           grep 'CLOSES PENDING' ../probe-out/probe.txt | grep explore | cut -c1-5000 | head -14 || true

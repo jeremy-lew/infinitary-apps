@@ -77,26 +77,27 @@ class PendingPageProbe(private val run: Int) {
                 val (cards, near, field, guard) = parts[0].split(",")
                 return Plan(cards.toInt(), near.toInt(), field.toBoolean(), guard.toBoolean(), parts.drop(1).map { frame -> frame.split(" ").filter { it.isNotEmpty() } })
             }
+            /** Each frame can bring several changes at once, as one update from the computer does. */
             fun random(seed: Int): Plan {
                 val random = Random(seed)
-                val frames = List(50) {
+                fun change() = when (random.nextInt(10)) {
+                    0 -> "revise:all"
+                    1, 2 -> "revise:shown"
+                    3 -> "revise:${random.nextInt(9)}"
+                    4, 5 -> "leaves:${random.nextInt(9)}"
+                    6 -> "leaves:shown"
+                    7, 8 -> "arrives:${random.nextInt(9)}"
+                    else -> "theme"
+                }
+                val frames = List(14) {
                     buildList {
-                        if (random.nextInt(3) == 0) add("focus")
-                        when (random.nextInt(12)) {
-                            0 -> add("revise:all")
-                            1, 2 -> add("revise:${random.nextInt(9)}")
-                            3 -> add("leaves:${random.nextInt(9)}")
-                            4 -> add("leaves:shown")
-                            5 -> add("arrives:${random.nextInt(9)}")
-                            6 -> if (random.nextInt(2) == 0) add("theme")
-                            7 -> add("turn:${random.nextInt(9)}")
-                        }
-                        if (random.nextInt(3) > 0) add("scroll:${if (random.nextInt(3) == 0) random.nextInt(-1700, 1701) else random.nextInt(-700, 701)}")
-                        if (random.nextInt(5) == 0) add("scroll:${random.nextInt(-700, 701)}")
+                        when (random.nextInt(6)) { 0, 1 -> add("scroll:${random.nextInt(-700, 701)}"); 2 -> add("scroll:${random.nextInt(-1700, 1701)}"); 3 -> add("turn:${random.nextInt(9)}") }
+                        if (random.nextInt(2) == 0) add("focus")
+                        if (random.nextInt(2) == 0) repeat(1 + random.nextInt(4)) { add(change()) }
                         if (random.nextInt(4) > 0) add("prefetch:${1 + random.nextInt(4)}") else if (random.nextBoolean()) add("part:1")
                     }
                 }
-                return Plan(3 + random.nextInt(6), if (seed % 4 == 3) 0 else 1, seed % 2 == 0, seed % 5 != 4, frames)
+                return Plan(3 + random.nextInt(6), if (seed % 8 == 7) 0 else 1, seed % 2 == 0, seed % 5 != 4, frames)
             }
         }
     }
@@ -161,6 +162,7 @@ class PendingPageProbe(private val run: Int) {
         remember(view) { view.setTag(androidx.compose.foundation.R.id.compose_prefetch_scheduler, later); view }
         pager = rememberPagerState { stage.size }
         scope = rememberCoroutineScope()
+        val stage = stage
         val ids = stage.map { it.id }
         val before = remember { Before() }
         before.shown?.takeIf { it !in ids }?.let { left ->
@@ -179,19 +181,22 @@ class PendingPageProbe(private val run: Int) {
 
     private var made = 0
 
+    /** Kept outside the test's own output, which a halted worker loses. */
+    private fun say(line: String) { println(line); java.io.File("/tmp/probe-lines.txt").appendText(line.replace('\n', ' ') + "\n") }
+
     private fun now() = java.time.Instant.now().toEpochMilli()
 
     private fun move(word: String) {
         val (name, value) = "$word:".split(":")
         when (name) {
             "focus" -> compose.runOnIdle { bodies[stage.getOrNull(pager.currentPage)?.id]?.takeIf { it.isAttachedToWindow }?.requestFocus() }
-            "revise" -> compose.runOnIdle { stage = stage.mapIndexed { i, card -> if (value == "all" || i == value.toInt() % stage.size) card.copy(offer = card.offer + 1) else card } }
-            "leaves" -> compose.runOnIdle {
+            "revise" -> compose.runOnUiThread { stage = stage.mapIndexed { i, card -> if (value == "all" || i == (if (value == "shown") pager.currentPage else value.toInt() % stage.size)) card.copy(offer = card.offer + 1) else card } }
+            "leaves" -> compose.runOnUiThread {
                 val at = if (value == "shown") pager.currentPage else value.toInt() % stage.size
                 if (stage.size > 1) stage = stage.filterIndexed { i, _ -> i != at }
             }
-            "arrives" -> compose.runOnIdle { if (stage.size < 10) stage = stage.toMutableList().apply { add(value.toInt() % (size + 1), Card("n${made++}", 0)) } }
-            "theme" -> compose.runOnIdle { dark = !dark }
+            "arrives" -> compose.runOnUiThread { if (stage.size < 10) stage = stage.toMutableList().apply { add(value.toInt() % (size + 1), Card("n${made++}", 0)) } }
+            "theme" -> compose.runOnUiThread { dark = !dark }
             "turn" -> compose.runOnIdle { val to = value.toInt() % stage.size; scope.launch { pager.animateScrollToPage(to) } }
             "scroll" -> compose.runOnIdle { scope.launch { withFrameNanos { pager.dispatchRawDelta(value.toFloat()) } } }
             "prefetch" -> compose.runOnIdle { later.run(value.toInt(), 1_000_000_000L) }
@@ -230,17 +235,34 @@ class PendingPageProbe(private val run: Int) {
         return -1 to "stays open|$told|"
     }
 
+    /** Says where a run that never ends is stuck, and ends the worker so the job still reports. */
+    private val watch = Thread {
+        try { Thread.sleep(90_000) } catch (_: InterruptedException) { return@Thread }
+        val stuck = Thread.getAllStackTraces().entries.filter { (thread, _) -> "Main" in thread.name || "main" in thread.name }
+        say("PROBE|stuck$run|${if (::plan.isInitialized) plan.text() else ""}|" + stuck.joinToString(" ## ") { (thread, trace) -> thread.name + ": " + trace.take(60).joinToString(";") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" } })
+        Runtime.getRuntime().halt(3)
+    }.apply { isDaemon = true }
+
     @Test
     fun probe() {
+        watch.start()
+        try { look() } finally { watch.interrupt() }
+    }
+
+    private fun look() {
         val start = System.getProperty("probe.start")?.toLong() ?: now().also { System.setProperty("probe.start", "$it") }
         fun get(name: String) = System.getProperty("probe.$name")
         fun put(name: String, value: Any) { System.setProperty("probe.$name", "$value") }
         if (run < EXPLORE) {
             val found = get("found")?.toInt() ?: 0
-            if (found >= 12 || now() - start > 13 * 60_000L) return
+            if (found >= 25 || now() - start > 12 * 60_000L) return
             plan = Plan.random(run)
             val (at, result) = play(tell = false)
-            println("PROBE|explore$run near${plan.near} field${plan.field} guard${plan.guard}|$touch at$at|$result")
+            if (result.startsWith("CLOSES OTHER")) {
+                val kind = result.substringBefore("|")
+                if (get(kind) == null) { put(kind, 1); say("PROBE|other|${plan.copy(frames = plan.frames.take(at + 1)).text()}|$result") }
+            }
+            say("PROBE|explore$run near${plan.near} field${plan.field} guard${plan.guard}|$touch at$at|$result")
             if (result.startsWith("CLOSES PENDING")) {
                 put("found", found + 1)
                 val short = plan.copy(frames = plan.frames.take(at + 1))
@@ -249,31 +271,31 @@ class PendingPageProbe(private val run: Int) {
             return
         }
         val best = Plan.of(get("plan") ?: return)
-        if (now() - start > 23 * 60_000L && get("chunk") != "0") put("chunk", 0)
+        if (now() - start > 20 * 60_000L && get("chunk") != "0") put("chunk", 0)
         var chunk = get("chunk").toInt()
         var from = get("from").toInt()
         if (chunk == 0) {
             if (get("told") != null) return
             put("told", "yes")
             plan = best
-            println("PROBE|smallest near${plan.near} field${plan.field} guard${plan.guard}|${plan.text()}|${play(tell = true).second}")
+            say("PROBE|smallest near${plan.near} field${plan.field} guard${plan.guard}|${plan.text()}|${play(tell = true).second}")
             return
         }
         plan = best.without(from, chunk)
         val (at, result) = play(tell = false)
         if (result.startsWith("CLOSES PENDING")) {
             put("plan", plan.copy(frames = plan.frames.take(at + 1)).text())
-            println("PROBE|shrink$run|${plan.text()}|$result")
+            say("PROBE|shrink$run|${plan.text()}|$result")
         } else from += chunk
         if (from >= Plan.of(get("plan")).size) { chunk /= 2; from = 0 }
         put("chunk", chunk); put("from", from)
     }
 
     companion object {
-        private const val EXPLORE = 900
+        private const val EXPLORE = 6000
 
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
-        fun runs(): List<Array<Any>> = List(EXPLORE + 400) { arrayOf<Any>(it) }
+        fun runs(): List<Array<Any>> = List(EXPLORE + 500) { arrayOf<Any>(it) }
     }
 }
