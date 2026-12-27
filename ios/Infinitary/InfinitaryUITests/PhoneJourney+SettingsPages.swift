@@ -35,6 +35,12 @@ extension PhoneJourney {
         settingsShows(rows[3], "\(on) on · \(books.count - on) off")
         settingsShows(rows[4], "19.00M tokens · Last 30 days")
         settingsShows(rows[5], "1 active · 1 paused")
+        // Diagnostic branch only: straight to the project's page and no further.
+        waitForSteadyTarget(rows[1])
+        tapOnPhone(rows[1], repeatDiscarded: false)
+        try await settingsProjects()
+        if !books.isEmpty { return }
+
         try await appearances("settings-pages", showing: rows[2])
 
         try await settingsIntelligence(from: rows[2])

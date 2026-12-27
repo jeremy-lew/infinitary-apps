@@ -198,14 +198,14 @@ struct PhoneProjectView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(notes.info)
             .accessibilityIdentifier("project-merge-notes-info")
-            .popover(isPresented: $explainsMergeNotes) {
+            .popover(isPresented: .constant(explainsMergeNotes)) {
                 ScrollView {
                     Text(notes.info).font(PhoneFont.callout).foregroundStyle(PhoneTheme.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(PhoneTheme.space4).frame(width: 320, alignment: .leading)
                         .accessibilityIdentifier("project-merge-notes-words")
                 }
-                .presentationCompactAdaptation(.popover)
+                .presentationCompactAdaptation(.popover).interactiveDismissDisabled()
             }
             .phoneStop("merge-notes-info", ring)
             Spacer(minLength: 0)
