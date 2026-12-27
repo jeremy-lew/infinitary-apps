@@ -162,7 +162,9 @@ jobs:
           if [ "$RERUN_TESTS" = true ]; then set -- --rerun; fi
           ./gradlew --stacktrace :app:testDebugUnitTest --tests '*PendingPageProbe*' "$@" --continue || true
           mkdir -p ../probe-out && cp -r app/build/test-results/testDebugUnitTest ../probe-out/ || true
-          grep -rhoE 'PROBE[|].*' ../probe-out | cut -c1-260 | sort || true
+          grep -rhoE 'PROBE[|].*' ../probe-out | sort -u > ../probe-out/probe.txt || true
+          grep CLOSES ../probe-out/probe.txt | cut -c1-900 | head -60 || true
+          cut -d"|" -f4 ../probe-out/probe.txt | cut -c1-120 | sort | uniq -c || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: probe-out
