@@ -142,6 +142,10 @@
   "take-over": {
     "iphone": 135745
   },
+  "browser": {
+    "iphone": 114599,
+    "ipad": 129873
+  },
   "move-reach": {
     "ipad": 96543
   },
