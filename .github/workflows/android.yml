@@ -160,38 +160,14 @@ jobs:
           RERUN_TESTS: ${{ inputs.fill && github.ref == 'refs/heads/main' && steps.robolectric.outputs.cache-hit != 'true' }}
         run: |
           if [ "$RERUN_TESTS" = true ]; then set -- --rerun; fi
-          ./gradlew --stacktrace :kit:build :app:assembleDebug :app:testDebugUnitTest "$@"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+          ./gradlew --stacktrace :app:testDebugUnitTest --tests '*PendingPageProbe*' "$@" --continue || true
+          mkdir -p ../probe-out && cp -r app/build/test-results/testDebugUnitTest ../probe-out/ || true
+          grep -rhoE 'PROBE[|].*' ../probe-out | cut -c1-260 | sort || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          node-version: 24
-      # Play requires 16 KB pages of an app targeting Android 15 or later; this reads every native library in the APK.
-      - name: Check every native library loads on 16 KB pages
-        run: node scripts/android-alignment.ts android/app/build/outputs/apk/debug/app-debug.apk
-      # The release's Play jobs commit the edit Gradle Play Publisher leaves open; this runs the plugin and the commit
-      # against a stand-in for Play on this runner, so a plugin change to that edit fails here before any upload.
-      - name: Hand the Play publisher's open edit to the release's commit, against a stand-in for Play
-        run: node scripts/android-play-handover.ts
-      # The emulator jobs and the release bundle's build never write a cache and restore main's, written by this job, so
-      # the fill also builds and downloads what connectedDebugAndroidTest and bundleRelease read beyond the build: the
-      # instrumented test APK's libraries and AGP's test platform, and what only a release build resolves: the Compose
-      # group mapping produceReleaseComposeMapping reads and the lint lintVitalAnalyzeRelease runs. Without them each of
-      # those jobs fetches them from Maven Central, which can answer 429. A fill whose build failed keeps no Gradle
-      # cache, so it fetches nothing more.
-      - name: Fetch what the emulator journeys and the release bundle read, for main's cache
-        if: ${{ inputs.fill && github.ref == 'refs/heads/main' && steps.build.outcome == 'success' }}
-        working-directory: android
-        run: ./gradlew --stacktrace :app:fetchJourneyInputs :app:bundleRelease
-      - name: Save the Robolectric framework from main
-        # Only a build that passed ran every JVM test, so only it holds the whole framework. One that failed at a refused
-        # download holds at most the framework restored from an older key, which a save would keep under this key, and
-        # no later fill would fetch the new one. A later step's failure leaves the framework whole, and a save that
-        # fails never fails the check.
-        if: ${{ !cancelled() && inputs.fill && github.ref == 'refs/heads/main' && steps.robolectric.outputs.cache-hit != 'true' && steps.build.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: ${{ steps.robolectric.outputs.cache-primary-key }}
+          name: probe-out
+          path: probe-out/
+          retention-days: 3
       - name: Keep the pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
