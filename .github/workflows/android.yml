@@ -160,9 +160,12 @@ jobs:
           RERUN_TESTS: ${{ inputs.fill && github.ref == 'refs/heads/main' && steps.robolectric.outputs.cache-hit != 'true' }}
         run: |
           if [ "$RERUN_TESTS" = true ]; then set -- --rerun; fi
-          timeout 33m ./gradlew --stacktrace :app:testDebugUnitTest --tests '*HomeFocusProbe*' "$@" --continue 2>&1 | grep -vE 'HomeFocusProbe' | tail -120 || true
+          timeout 33m ./gradlew --stacktrace :app:testDebugUnitTest --tests '*HomeFocusProbe*' "$@" --continue > /tmp/gradle.txt 2>&1 || true
+          grep -E '^(e|w): .*HomeFocusProbe' /tmp/gradle.txt | head -40 || true
+          tail -5 /tmp/gradle.txt
           mkdir -p ../probe-out && sort -u /tmp/probe-lines.txt > ../probe-out/probe.txt || true
           wc -l ../probe-out/probe.txt || true
+          test -s ../probe-out/probe.txt
           grep 'PROBE|stuck' ../probe-out/probe.txt | cut -c1-6000 | head -3 || true
           grep 'PROBE|trace' ../probe-out/probe.txt | cut -c1-6000 || true
           grep 'PROBE|smallest' ../probe-out/probe.txt | cut -c1-900 || true
