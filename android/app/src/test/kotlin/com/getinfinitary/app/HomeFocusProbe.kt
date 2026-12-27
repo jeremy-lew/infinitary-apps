@@ -48,6 +48,7 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowBuild
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowWebView
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 
 /**
  * Diagnostic only (a tmp/ branch): the app's own Home, its real cards, row, bodies and session, while a card whose page
@@ -61,11 +62,23 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
         @RealObject private lateinit var view: WebView
         var listener: WebViewCompat.WebMessageListener? = null
 
-        /** WebView hands a focus request to Chromium, which hands it back to View; no Chromium stands here to do so. */
+        // WebView hands its measuring, its place and a focus request to Chromium, which hands each back to View; no
+        // Chromium stands here to do so.
+        @Implementation(methodName = "onMeasure")
+        fun measures(width: Int, height: Int) {
+            Shadow.directlyOn<Unit, View>(view, View::class.java, "setMeasuredDimension", int(View.MeasureSpec.getSize(width)), int(View.MeasureSpec.getSize(height)))
+        }
+
+        @Implementation(methodName = "setFrame")
+        fun placed(left: Int, top: Int, right: Int, bottom: Int): Boolean =
+            Shadow.directlyOn<Boolean, View>(view, View::class.java, "setFrame", int(left), int(top), int(right), int(bottom))
+
         @Implementation(methodName = "requestFocus")
-        fun takesFocus(direction: Int, from: Rect?): Boolean =
-            View::class.java.getDeclaredMethod("requestFocusNoSearch", Int::class.javaPrimitiveType, Rect::class.java)
-                .apply { isAccessible = true }.invoke(view, direction, from) as Boolean
+        fun takesFocus(direction: Int, from: Rect?): Boolean = Shadow.directlyOn<Boolean, View>(
+            view, View::class.java, "requestFocus", int(direction), ClassParameter.from(Rect::class.java, from),
+        )
+
+        private fun int(value: Int) = ClassParameter.from(Int::class.javaPrimitiveType, value)
     }
 
     @Implements(WebViewCompat::class)
@@ -140,12 +153,24 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
     private fun shown() = bodies().firstOrNull { it.front }
 
     private fun frame() {
+        touched()
         ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
         compose.mainClock.advanceTimeByFrame()
         compose.waitForIdle()
         for (body in bodies()) if (drawn.add(body)) { body.isFocusable = true; body.isFocusableInTouchMode = true; Shadow.extract<Page>(body).listener!!.onPostMessage(
             body, WebMessageCompat("""{"id":1,"message":{"type":"drawn","height":900}}"""), Uri.parse(CardBody.ORIGIN), true, NoReply,
         ) }
+    }
+
+    /** A finger's touch puts the window in touch mode; a window Robolectric builds is not. */
+    private fun touched() = compose.runOnUiThread {
+        val info = View::class.java.getDeclaredField("mAttachInfo").apply { isAccessible = true }.get(window)
+        val mode = info.javaClass.getDeclaredField("mInTouchMode").apply { isAccessible = true }
+        if (!mode.getBoolean(info)) {
+            mode.setBoolean(info, true)
+            android.view.ViewTreeObserver::class.java.getDeclaredMethod("dispatchOnTouchModeChanged", Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(window.viewTreeObserver, true)
+        }
     }
 
     private fun push() = computer.frame("t" to "push", "seq" to ++seq, "channel" to "inf:cards", "payload" to JsonArray(stage))
@@ -161,6 +186,7 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
         val (name, value) = "$word:".split(":")
         when (name) {
             "focus" -> {
+                touched()
                 val lines = mutableListOf<String>()
                 compose.runOnUiThread {
                     val body = shown() ?: return@runOnUiThread
