@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 /// The settings-pages part (scripts/phone-test-plan.ts): its test and the steps only it takes.
 extension PhoneJourney {
@@ -35,6 +36,12 @@ extension PhoneJourney {
         settingsShows(rows[3], "\(on) on · \(books.count - on) off")
         settingsShows(rows[4], "19.00M tokens · Last 30 days")
         settingsShows(rows[5], "1 active · 1 paused")
+        // Diagnostic branch only: straight to the project's page and no further.
+        waitForSteadyTarget(rows[1])
+        tapOnPhone(rows[1], repeatDiscarded: false)
+        try await settingsProjects()
+        if !books.isEmpty { return }
+
         try await appearances("settings-pages", showing: rows[2])
 
         try await settingsIntelligence(from: rows[2])
@@ -297,9 +304,19 @@ extension PhoneJourney {
         XCTAssertTrue(explained.label.contains("On, work that merges on its own"), explained.label)
         XCTAssertTrue(explained.label.contains("Off, it leaves none"), explained.label)
         picture("settings-project-merge-notes")
+        try await diagClose(explained, explains, cards)
+        var diag: Int32 = 0
+        notify_register_check("com.getinfinitary.diag.outside", &diag)
+        tapOnPhone(explains, repeatDiscarded: false)
+        XCTAssertTrue(explained.waitForPresence(timeout: 10), app.debugDescription)
+        try await Task.sleep(for: .milliseconds(900))
+        notify_set_state(diag, 1 << 60 | 260 << 12)
+        defer { notify_set_state(diag, 0) }
         // Across the words under Decision cards, clear of the explanation on both devices: a drag down would scroll the page.
         dragOutsidePopoverOnPhone(cards.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.5)), by: CGVector(dx: -20, dy: 0))
         XCTAssertEqual(waitForPhonePredicate(NSPredicate { _, _ in !explained.exists }, object: nil, timeout: 10), .completed, app.debugDescription)
+        notify_set_state(diag, 0)
+        print("DIAG the part's own step, SpringBoard 0-260: closed \(!explained.exists)")
         waitUntilEnabled(cards)
         app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
@@ -492,5 +509,63 @@ extension PhoneJourney {
         else if let words = value as? String { kept = words }
         else { kept = String(describing: value) }
         XCTAssertEqual(kept, expected, path, file: file, line: line)
+    }
+}
+
+/// Diagnostic branch only: closes the merge notes' explanation by the old tap and by the drag, with SpringBoard paused
+/// or the app's main thread busy for the times named, in ms after the touch-down. Each touch is sent once.
+extension PhoneJourney {
+    func diagClose(_ explained: XCUIElement, _ explains: XCUIElement, _ cards: XCUIElement) async throws {
+        var token: Int32 = 0
+        notify_register_check("com.getinfinitary.diag.outside", &token)
+        enum Touch { case tap, across, down }
+        let variants: [(name: String, touch: Touch, sb: (UInt64, UInt64), busy: UInt64)] = [
+            ("tap, nothing slowed", .tap, (0, 0), 0),
+            ("tap, app busy 0-95", .tap, (0, 0), 95),
+            ("tap, app busy 0-150", .tap, (0, 0), 150),
+            ("tap, app busy 0-250", .tap, (0, 0), 250),
+            ("tap, SpringBoard paused 25-285", .tap, (25, 285), 0),
+            ("tap, SpringBoard paused 0-260", .tap, (0, 260), 0),
+            ("drag across, nothing slowed", .across, (0, 0), 0),
+            ("drag across, app busy 0-95", .across, (0, 0), 95),
+            ("drag across, app busy 0-250", .across, (0, 0), 250),
+            ("drag across, SpringBoard paused 0-260", .across, (0, 260), 0),
+            ("drag across, SpringBoard paused 420-700", .across, (420, 700), 0),
+            ("drag across, SpringBoard paused 0-260 and app busy 0-250", .across, (0, 260), 250),
+            ("drag down, nothing slowed", .down, (0, 0), 0),
+        ]
+        func under() -> String {
+            let name = app.staticTexts["phone-settings-page-name"]
+            let chosen = cards.buttons.allElementsBoundByIndex.first { $0.isSelected }?.label ?? "none"
+            return "page \(name.exists ? "\(name.frame.origin)" : "gone"), cards \(cards.frame.origin), chosen \(chosen), Settings \(app.buttons["close-phone-settings"].exists)"
+        }
+        let old = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
+        let words = cards.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.5))
+        print("DIAG explanation \(explained.frame), old tap \(old.screenPoint), drag from \(words.screenPoint)")
+        var closes: [String: Int] = [:], still: [String: Int] = [:]
+        for round in 1...4 {
+            for variant in variants {
+                let before = under()
+                if !explained.exists { tapOnPhone(explains, repeatDiscarded: false) }
+                XCTAssertTrue(explained.waitForPresence(timeout: 20), "The explanation must open again")
+                try await Task.sleep(for: .milliseconds(900))
+                notify_set_state(token, 1 << 60 | variant.busy << 24 | variant.sb.1 << 12 | variant.sb.0)
+                switch variant.touch {
+                case .tap: old.tap()
+                case .across, .down:
+                    words.press(forDuration: 0.05, thenDragTo: words.withOffset(variant.touch == .down ? CGVector(dx: 0, dy: 20) : CGVector(dx: -20, dy: 0)),
+                                withVelocity: XCUIGestureVelocity(rawValue: 150), thenHoldForDuration: 0.3)
+                }
+                notify_set_state(token, 0)
+                let closed = explained.waitForAbsence(timeout: 3)
+                try await Task.sleep(for: .milliseconds(500))
+                let after = under()
+                if closed { closes[variant.name, default: 0] += 1 }
+                if before == after { still[variant.name, default: 0] += 1 }
+                print("DIAG round \(round) \(variant.name): \(closed ? "closed" : "STAYED OPEN"), under it \(before == after ? "unchanged" : "CHANGED from \(before) to \(after)")")
+            }
+        }
+        for variant in variants { print("DIAG total \(variant.name): closed \(closes[variant.name] ?? 0) of 4, under it unchanged \(still[variant.name] ?? 0) of 4") }
+        if explained.exists { old.tap(); XCTAssertTrue(explained.waitForAbsence(timeout: 5)) }
     }
 }
