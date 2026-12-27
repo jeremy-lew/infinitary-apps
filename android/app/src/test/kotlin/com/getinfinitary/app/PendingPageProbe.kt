@@ -3,6 +3,7 @@ package com.getinfinitary.app
 import android.app.Application
 import android.content.Context
 import android.view.View
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,6 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.layout.PrefetchRequest
+import androidx.compose.foundation.lazy.layout.PrefetchRequestScope
+import androidx.compose.foundation.lazy.layout.PrefetchScheduler
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -19,22 +23,20 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.math.abs
@@ -46,14 +48,58 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowBuild
 
-/** Diagnostic only (a tmp/ branch): random row moves, frame by frame, until one ends in "pending composition". */
+/**
+ * Diagnostic only (a tmp/ branch): random row moves with the pager's prefetching on, as on a phone, until one ends in
+ * "pending composition"; the later runs then drop moves from it one by one while it still ends that way.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Suppress("DEPRECATION")
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
-class PendingPageProbe(private val seed: Int) {
+class PendingPageProbe(private val run: Int) {
     @get:Rule val compose = createComposeRule()
 
     data class Card(val id: String, val offer: Int)
+
+    /** cards | near | field | guard, then one list of moves a frame. */
+    data class Plan(val cards: Int, val near: Int, val field: Boolean, val guard: Boolean, val frames: List<List<String>>) {
+        fun text() = "$cards,$near,$field,$guard/" + frames.joinToString("/") { it.joinToString(" ") }
+        fun without(from: Int, count: Int): Plan {
+            var at = 0
+            return copy(frames = frames.map { frame -> frame.filter { val i = at++; i < from || i >= from + count } })
+        }
+        val size get() = frames.sumOf { it.size }
+        companion object {
+            fun of(text: String): Plan {
+                val parts = text.split("/")
+                val (cards, near, field, guard) = parts[0].split(",")
+                return Plan(cards.toInt(), near.toInt(), field.toBoolean(), guard.toBoolean(), parts.drop(1).map { frame -> frame.split(" ").filter { it.isNotEmpty() } })
+            }
+            fun random(seed: Int): Plan {
+                val random = Random(seed)
+                val frames = List(50) {
+                    buildList {
+                        if (random.nextInt(3) == 0) add("focus")
+                        when (random.nextInt(12)) {
+                            0 -> add("revise:all")
+                            1, 2 -> add("revise:${random.nextInt(9)}")
+                            3 -> add("leaves:${random.nextInt(9)}")
+                            4 -> add("leaves:shown")
+                            5 -> add("arrives:${random.nextInt(9)}")
+                            6 -> if (random.nextInt(2) == 0) add("theme")
+                            7 -> add("turn:${random.nextInt(9)}")
+                        }
+                        if (random.nextInt(3) > 0) add("scroll:${if (random.nextInt(3) == 0) random.nextInt(-1700, 1701) else random.nextInt(-700, 701)}")
+                        if (random.nextInt(5) == 0) add("scroll:${random.nextInt(-700, 701)}")
+                        if (random.nextInt(4) > 0) add("prefetch:${1 + random.nextInt(4)}") else if (random.nextBoolean()) add("part:1")
+                    }
+                }
+                return Plan(3 + random.nextInt(6), if (seed % 4 == 3) 0 else 1, seed % 2 == 0, seed % 5 != 4, frames)
+            }
+        }
+    }
 
     private class Body(context: Context) : View(context) {
         init { isFocusable = true; isFocusableInTouchMode = true }
@@ -61,19 +107,34 @@ class PendingPageProbe(private val seed: Int) {
 
     private class Before { var ids: List<String> = emptyList(); var shown: String? = null }
 
-    private val random = Random(seed)
-    private val near = if (seed % 4 == 3) 0 else 1
-    private val field = seed % 2 == 0
+    private class Later : PrefetchScheduler {
+        val waiting = ArrayDeque<PrefetchRequest>()
+        override fun schedulePrefetch(prefetchRequest: PrefetchRequest) { waiting.addLast(prefetchRequest) }
+        fun run(count: Int, nanos: Long) {
+            val scope = object : PrefetchRequestScope { override fun availableTimeNanos() = nanos }
+            repeat(count) {
+                val request = waiting.firstOrNull() ?: return
+                if (!with(request) { scope.execute() }) waiting.remove(request)
+            }
+        }
+    }
+
+    private lateinit var plan: Plan
+    private val later = Later()
     private val bodies = mutableMapOf<String, View>()
-    private var stage by mutableStateOf(List(3 + seed % 5) { Card("c$it", 0) })
+    private val live = sortedSetOf<String>()
+    private var stage by mutableStateOf(emptyList<Card>())
     private var dark by mutableStateOf(false)
     private lateinit var pager: PagerState
     private lateinit var scope: CoroutineScope
+    private var touch = ""
 
     @Composable
     private fun Page(card: Card, shown: Boolean, keepsBody: Boolean) {
         val measuresAgain = remember { MeasuresAgain() }
         val inputMode = LocalInputModeManager.current
+        touch = "${inputMode.inputMode}"
+        DisposableEffect(card.id) { live += card.id; onDispose { live -= card.id } }
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).measuresAgain(measuresAgain)) {
                 Text(if (shown) "${card.id} shown" else card.id, Modifier.padding(16.dp))
@@ -82,12 +143,13 @@ class PendingPageProbe(private val seed: Int) {
                     Box(Modifier.fillMaxWidth()) {
                         AndroidView(
                             factory = { Body(it).also { body -> bodies[card.id] = body } },
-                            modifier = Modifier.fillMaxWidth().height(320.dp).padding(horizontal = 16.dp).focusLeavesPageOnPress(inputMode),
+                            modifier = Modifier.fillMaxWidth().height(320.dp).padding(horizontal = 16.dp)
+                                .then(if (plan.guard) Modifier.focusLeavesPageOnPress(inputMode) else Modifier),
                             onRelease = { measuresAgain.now() },
                         )
                     }
                 }
-                if (field) BasicTextField("", {}, Modifier.fillMaxWidth().height(48.dp))
+                if (plan.field) BasicTextField("", {}, Modifier.fillMaxWidth().height(48.dp))
                 Spacer(Modifier.height(900.dp))
             }
         }
@@ -95,6 +157,8 @@ class PendingPageProbe(private val seed: Int) {
 
     @Composable
     private fun Row() {
+        val view = LocalView.current
+        remember(view) { view.setTag(androidx.compose.foundation.R.id.compose_prefetch_scheduler, later); view }
         pager = rememberPagerState { stage.size }
         scope = rememberCoroutineScope()
         val ids = stage.map { it.id }
@@ -106,76 +170,110 @@ class PendingPageProbe(private val seed: Int) {
         SideEffect { before.ids = ids; before.shown = stage.getOrNull(pager.currentPage)?.id }
         HorizontalPager(
             state = pager, key = { stage[it].id }, contentPadding = PaddingValues(horizontal = 16.dp), pageSpacing = 8.dp,
-            beyondViewportPageCount = near, modifier = Modifier.fillMaxSize().testTag("row"),
+            beyondViewportPageCount = plan.near, modifier = Modifier.fillMaxSize().testTag("row"),
         ) { index ->
             val card = stage[index]
-            key(card.id) { Page(card, shown = pager.currentPage == index, keepsBody = abs(pager.currentPage - index) <= near) }
+            key(card.id) { Page(card, shown = pager.currentPage == index, keepsBody = abs(pager.currentPage - index) <= plan.near) }
         }
     }
 
-    @Test
-    fun probe() {
-        val log = ArrayDeque<String>()
-        fun say(word: String) { log.addLast(word); if (log.size > 26) log.removeFirst() }
-        var made = 0
-        var down = false
-        var result = "stays open"
-        fun frame() { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() }
+    private var made = 0
+
+    private fun now() = java.time.Instant.now().toEpochMilli()
+
+    private fun move(word: String) {
+        val (name, value) = "$word:".split(":")
+        when (name) {
+            "focus" -> compose.runOnIdle { bodies[stage.getOrNull(pager.currentPage)?.id]?.takeIf { it.isAttachedToWindow }?.requestFocus() }
+            "revise" -> compose.runOnIdle { stage = stage.mapIndexed { i, card -> if (value == "all" || i == value.toInt() % stage.size) card.copy(offer = card.offer + 1) else card } }
+            "leaves" -> compose.runOnIdle {
+                val at = if (value == "shown") pager.currentPage else value.toInt() % stage.size
+                if (stage.size > 1) stage = stage.filterIndexed { i, _ -> i != at }
+            }
+            "arrives" -> compose.runOnIdle { if (stage.size < 10) stage = stage.toMutableList().apply { add(value.toInt() % (size + 1), Card("n${made++}", 0)) } }
+            "theme" -> compose.runOnIdle { dark = !dark }
+            "turn" -> compose.runOnIdle { val to = value.toInt() % stage.size; scope.launch { pager.animateScrollToPage(to) } }
+            "scroll" -> compose.runOnIdle { scope.launch { withFrameNanos { pager.dispatchRawDelta(value.toFloat()) } } }
+            "prefetch" -> compose.runOnIdle { later.run(value.toInt(), 1_000_000_000L) }
+            "part" -> compose.runOnIdle { later.run(1, 1L) }
+        }
+    }
+
+    private fun frame() { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() }
+
+    /** The frame it closed in, or -1. */
+    private fun play(tell: Boolean): Pair<Int, String> {
+        var at = 0
+        val told = StringBuilder()
         try {
+            ShadowBuild.setFingerprint("a-phone")
+            stage = List(plan.cards) { Card("c$it", 0) }
             compose.mainClock.autoAdvance = false
             compose.setContent { Row() }
             repeat(4) { frame() }
-            repeat(90) { step ->
-                repeat(1 + random.nextInt(3)) {
-                    when (random.nextInt(14)) {
-                        0, 1, 2 -> {
-                            val id = stage.getOrNull(pager.currentPage)?.id
-                            val body = bodies[id]
-                            compose.runOnIdle { if (body?.isAttachedToWindow == true && body.requestFocus()) say("focus:$id") }
-                        }
-                        3, 4 -> if (!down) {
-                            compose.onNodeWithTag("row").performTouchInput { down(Offset(width / 2f, height - 40f)) }; down = true; say("down")
-                        }
-                        5, 6, 7 -> if (down) {
-                            val dx = random.nextInt(-420, 421).toFloat()
-                            compose.onNodeWithTag("row").performTouchInput { moveBy(Offset(dx, 0f)) }; say("drag:${dx.toInt()}")
-                        }
-                        8 -> if (down) { compose.onNodeWithTag("row").performTouchInput { up() }; down = false; say("up") }
-                        9 -> { val to = random.nextInt(stage.size); compose.runOnIdle { scope.launch { pager.animateScrollToPage(to) } }; say("turn:$to") }
-                        10 -> {
-                            val at = random.nextInt(stage.size)
-                            val all = random.nextBoolean()
-                            compose.runOnIdle { stage = stage.mapIndexed { i, card -> if (all || i == at) card.copy(offer = card.offer + 1) else card } }
-                            say(if (all) "revise:all" else "revise:${stage[at].id}")
-                        }
-                        11 -> if (stage.size > 1) {
-                            val at = if (random.nextBoolean()) pager.currentPage.coerceIn(0, stage.size - 1) else random.nextInt(stage.size)
-                            say("leaves:${stage[at].id}"); compose.runOnIdle { stage = stage.filterIndexed { i, _ -> i != at } }
-                        }
-                        12 -> if (stage.size < 9) {
-                            val at = random.nextInt(stage.size + 1); val card = Card("n${made++}", 0)
-                            say("arrives:${card.id}@$at"); compose.runOnIdle { stage = stage.toMutableList().apply { add(at, card) } }
-                        }
-                        13 -> if (random.nextInt(3) == 0) { compose.runOnIdle { dark = !dark }; say("theme") }
-                    }
+            plan.frames.forEachIndexed { index, moves ->
+                at = index
+                moves.filter { !it.startsWith("prefetch") && !it.startsWith("part") }.forEach(::move)
+                frame()
+                moves.filter { it.startsWith("prefetch") || it.startsWith("part") }.forEach(::move)
+                if (tell && moves.isNotEmpty()) compose.runOnIdle {
+                    told.append(" f$index[${moves.joinToString(" ")} -> page ${pager.currentPage}${"%+.2f".format(pager.currentPageOffsetFraction)} of ${stage.joinToString(",") { it.id }}; visible ${pager.layoutInfo.visiblePagesInfo.joinToString(",") { "${it.key}" }}; live ${live.joinToString(",")}; focus ${bodies.filterValues { it.isFocused }.keys}; waiting ${later.waiting.size}]")
                 }
-                val frames = if (random.nextInt(3) == 0) 1 + random.nextInt(12) else 1
-                say("f$frames[p${pager.currentPage}/${stage.size}]")
-                repeat(frames) { frame() }
             }
         } catch (e: Throwable) {
             val all = generateSequence(e) { it.cause }.toList()
             val pending = all.firstOrNull { "pending composition" in (it.message ?: "") }
-            val told = pending ?: all.last()
-            val frames = told.stackTrace.filter { "androidx" in it.className || "getinfinitary" in it.className }.take(70).joinToString(";") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
-            result = (if (pending != null) "CLOSES PENDING" else "CLOSES OTHER ${told.javaClass.simpleName}: ${told.message?.take(160)?.replace('\n', ' ')}") + "|" + frames
+            val last = pending ?: all.last()
+            val frames = last.stackTrace.filter { "androidx" in it.className || "getinfinitary" in it.className || "android.view" in it.className }.take(90).joinToString(";") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+            return at to (if (pending != null) "CLOSES PENDING" else "CLOSES OTHER ${last.javaClass.simpleName}: ${last.message?.take(160)?.replace('\n', ' ')}") + "|" + told + "|" + frames
         }
-        println("PROBE|seed$seed near$near field$field|${log.joinToString(" ")}|$result")
+        return -1 to "stays open|$told|"
+    }
+
+    @Test
+    fun probe() {
+        val start = System.getProperty("probe.start")?.toLong() ?: now().also { System.setProperty("probe.start", "$it") }
+        fun get(name: String) = System.getProperty("probe.$name")
+        fun put(name: String, value: Any) { System.setProperty("probe.$name", "$value") }
+        if (run < EXPLORE) {
+            val found = get("found")?.toInt() ?: 0
+            if (found >= 12 || now() - start > 13 * 60_000L) return
+            plan = Plan.random(run)
+            val (at, result) = play(tell = false)
+            println("PROBE|explore$run near${plan.near} field${plan.field} guard${plan.guard}|$touch at$at|$result")
+            if (result.startsWith("CLOSES PENDING")) {
+                put("found", found + 1)
+                val short = plan.copy(frames = plan.frames.take(at + 1))
+                if ((get("plan")?.let { Plan.of(it).size } ?: 9999) > short.size) { put("plan", short.text()); put("chunk", short.size / 2); put("from", 0) }
+            }
+            return
+        }
+        val best = Plan.of(get("plan") ?: return)
+        if (now() - start > 23 * 60_000L && get("chunk") != "0") put("chunk", 0)
+        var chunk = get("chunk").toInt()
+        var from = get("from").toInt()
+        if (chunk == 0) {
+            if (get("told") != null) return
+            put("told", "yes")
+            plan = best
+            println("PROBE|smallest near${plan.near} field${plan.field} guard${plan.guard}|${plan.text()}|${play(tell = true).second}")
+            return
+        }
+        plan = best.without(from, chunk)
+        val (at, result) = play(tell = false)
+        if (result.startsWith("CLOSES PENDING")) {
+            put("plan", plan.copy(frames = plan.frames.take(at + 1)).text())
+            println("PROBE|shrink$run|${plan.text()}|$result")
+        } else from += chunk
+        if (from >= Plan.of(get("plan")).size) { chunk /= 2; from = 0 }
+        put("chunk", chunk); put("from", from)
     }
 
     companion object {
+        private const val EXPLORE = 900
+
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
-        fun seeds(): List<Array<Any>> = List(1200) { arrayOf<Any>(it) }
+        fun runs(): List<Array<Any>> = List(EXPLORE + 400) { arrayOf<Any>(it) }
     }
 }

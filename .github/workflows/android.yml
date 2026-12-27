@@ -163,7 +163,11 @@ jobs:
           ./gradlew --stacktrace :app:testDebugUnitTest --tests '*PendingPageProbe*' "$@" --continue || true
           mkdir -p ../probe-out && cp -r app/build/test-results/testDebugUnitTest ../probe-out/ || true
           grep -rhoE 'PROBE[|].*' ../probe-out | sort -u > ../probe-out/probe.txt || true
-          grep CLOSES ../probe-out/probe.txt | cut -c1-900 | head -60 || true
+          grep 'PROBE|smallest' ../probe-out/probe.txt | cut -c1-14000 || true
+          grep 'PROBE|shrink' ../probe-out/probe.txt | cut -c1-1500 | tail -3 || true
+          grep 'CLOSES PENDING' ../probe-out/probe.txt | grep explore | cut -c1-5000 | head -14 || true
+          grep 'CLOSES OTHER' ../probe-out/probe.txt | cut -c1-900 | head -12 || true
+          cut -d"|" -f2 ../probe-out/probe.txt | cut -d" " -f2- | sort | uniq -c | sort -rn | head -20 || true
           cut -d"|" -f4 ../probe-out/probe.txt | cut -c1-120 | sort | uniq -c || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
