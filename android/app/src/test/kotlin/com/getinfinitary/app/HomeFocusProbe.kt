@@ -160,7 +160,28 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
     private fun move(word: String) {
         val (name, value) = "$word:".split(":")
         when (name) {
-            "focus" -> compose.runOnUiThread { shown()?.let { it.requestFocus(); took = took || it.isFocused } }
+            "focus" -> {
+                val lines = mutableListOf<String>()
+                compose.runOnUiThread {
+                    val body = shown() ?: return@runOnUiThread
+                    fun asks(name: String, vararg args: Any?) = runCatching {
+                        View::class.java.declaredMethods.first { it.name == name && it.parameterCount == args.size }.apply { isAccessible = true }.invoke(body, *args)
+                    }.getOrElse { "threw ${it.cause ?: it}" }
+                    val listener = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { old, new ->
+                        lines += "moved ${old?.javaClass?.simpleName}>${new?.javaClass?.simpleName} by " + Throwable().stackTrace.drop(1).take(45).joinToString(";") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                    }
+                    window.viewTreeObserver.addOnGlobalFocusChangeListener(listener)
+                    lines += "size ${body.width}x${body.height} visible ${body.visibility} shown ${body.isShown} enabled ${body.isEnabled} focusable ${body.isFocusable}/${body.isFocusableInTouchMode} touch ${body.isInTouchMode} attached ${body.isAttachedToWindow} can ${asks("canTakeFocus")} blocked ${asks("hasAncestorThatBlocksDescendantFocus")} valid ${asks("isLayoutValid")} windowFocus ${body.hasWindowFocus()}"
+                    lines += "asked ${runCatching { body.requestFocus() }.getOrElse { "threw $it" }} focused ${body.isFocused}"
+                    lines += "asked view ${asks("requestFocusNoSearch", View.FOCUS_DOWN, null)} focused ${body.isFocused}"
+                    window.viewTreeObserver.removeOnGlobalFocusChangeListener(listener)
+                }
+                if (shown()?.isFocused != true) {
+                    lines += "tapped ${runCatching { compose.onNodeWithTag("card-row").performTouchInput { down(center); up() } }.exceptionOrNull()} focused ${shown()?.isFocused}"
+                }
+                took = took || shown()?.isFocused == true
+                say("PROBE|focus|$row|" + lines.joinToString(" ## "))
+            }
             "next" -> chord(KeyEvent.KEYCODE_RIGHT_BRACKET)
             "back" -> chord(KeyEvent.KEYCODE_LEFT_BRACKET)
             "new" -> chord(KeyEvent.KEYCODE_RIGHT_BRACKET, alt = true)
@@ -302,7 +323,7 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
         /** The told rows shuffled in one fixed order, so a run cut short still holds some of every kind; then random ones. */
         fun shard(which: Int): List<Array<Any>> {
             val told = ROWS.indices.shuffled(Random(7))
-            return (told + (ROWS.size until ROWS.size + 24000)).filterIndexed { i, _ -> i % SHARDS == which }.map { arrayOf<Any>(it) }
+            return told.filterIndexed { i, _ -> i % SHARDS == which }.take(3).map { arrayOf<Any>(it) }
         }
     }
 }

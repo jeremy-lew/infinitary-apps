@@ -165,6 +165,7 @@ jobs:
           tail -5 /tmp/gradle.txt
           mkdir -p ../probe-out && sort -u /tmp/probe-lines.txt > ../probe-out/probe.txt || true
           wc -l ../probe-out/probe.txt || true
+          grep 'PROBE|focus' ../probe-out/probe.txt | cut -c1-5000 || true
           grep -q 'focus=true' ../probe-out/probe.txt || { grep -m3 'PROBE|row' ../probe-out/probe.txt; exit 1; }
           grep 'PROBE|stuck' ../probe-out/probe.txt | cut -c1-6000 | head -3 || true
           grep 'PROBE|trace' ../probe-out/probe.txt | cut -c1-6000 || true
