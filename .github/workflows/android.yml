@@ -165,13 +165,15 @@ jobs:
           tail -5 /tmp/gradle.txt
           mkdir -p ../probe-out && sort -u /tmp/probe-lines.txt > ../probe-out/probe.txt || true
           wc -l ../probe-out/probe.txt || true
-          grep -q 'focus=true' ../probe-out/probe.txt || { grep -m3 'PROBE|row' ../probe-out/probe.txt; exit 1; }
+          T=$(grep -c 'focus=true' ../probe-out/probe.txt); A=$(grep -c 'PROBE|row' ../probe-out/probe.txt); echo "held focus $T of $A"; FEW=$((T * 10 < A * 8))
           grep 'PROBE|stuck' ../probe-out/probe.txt | cut -c1-6000 | head -3 || true
           grep 'PROBE|trace' ../probe-out/probe.txt | cut -c1-6000 || true
           grep 'PROBE|smallest' ../probe-out/probe.txt | cut -c1-900 || true
           grep 'PROBE|row' ../probe-out/probe.txt | cut -d'|' -f3-5 | sort | uniq -c | sort -rn | head -60 || true
           grep 'PROBE|row' ../probe-out/probe.txt | grep -E 'CLOSES|TEARDOWN' | cut -c1-420 | head -60 || true
+          exit $FEW
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
         with:
           name: probe-out
           path: probe-out/
