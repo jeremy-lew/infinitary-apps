@@ -133,7 +133,7 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
         compose.mainClock.advanceTimeByFrame()
         compose.waitForIdle()
         for (body in bodies()) if (drawn.add(body)) Shadow.extract<Page>(body).listener!!.onPostMessage(
-            body, WebMessageCompat("""{"id":1,"message":{"type":"drawn","height":900}}"""), Uri.parse(PhoneCardPage.ORIGIN), true, NoReply,
+            body, WebMessageCompat("""{"id":1,"message":{"type":"drawn","height":900}}"""), Uri.parse(CardBody.ORIGIN), true, NoReply,
         )
     }
 
@@ -300,26 +300,26 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
 @Config(application = Application::class, sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi", instrumentedPackages = ["androidx.webkit"],
     shadows = [HomeFocusProbe.Page::class, HomeFocusProbe.Messages::class, HomeFocusProbe.Features::class])
 class HomeFocusProbe0(run: Int) : HomeFocusProbe(run) {
-    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = shard(0) }
+    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = HomeFocusProbe.shard(0) }
 }
 
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi", instrumentedPackages = ["androidx.webkit"],
     shadows = [HomeFocusProbe.Page::class, HomeFocusProbe.Messages::class, HomeFocusProbe.Features::class])
 class HomeFocusProbe1(run: Int) : HomeFocusProbe(run) {
-    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = shard(1) }
+    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = HomeFocusProbe.shard(1) }
 }
 
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi", instrumentedPackages = ["androidx.webkit"],
     shadows = [HomeFocusProbe.Page::class, HomeFocusProbe.Messages::class, HomeFocusProbe.Features::class])
 class HomeFocusProbe2(run: Int) : HomeFocusProbe(run) {
-    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = shard(2) }
+    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = HomeFocusProbe.shard(2) }
 }
 
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi", instrumentedPackages = ["androidx.webkit"],
     shadows = [HomeFocusProbe.Page::class, HomeFocusProbe.Messages::class, HomeFocusProbe.Features::class])
 class HomeFocusProbe3(run: Int) : HomeFocusProbe(run) {
-    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = shard(3) }
+    companion object { @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}") fun runs() = HomeFocusProbe.shard(3) }
 }
