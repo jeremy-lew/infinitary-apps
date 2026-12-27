@@ -77,28 +77,40 @@ class PendingPageProbe(private val run: Int) {
                 val (cards, near, field, guard) = parts[0].split(",")
                 return Plan(cards.toInt(), near.toInt(), field.toBoolean(), guard.toBoolean(), parts.drop(1).map { frame -> frame.split(" ").filter { it.isNotEmpty() } })
             }
-            /** Each frame can bring several changes at once, as one update from the computer does. */
+            /** still: the row stands on one card and only updates arrive. single: one change a frame. many: several a frame. */
             fun random(seed: Int): Plan {
                 val random = Random(seed)
+                val style = seed % 3
+                val cards = 2 + random.nextInt(7)
                 fun change() = when (random.nextInt(10)) {
                     0 -> "revise:all"
-                    1, 2 -> "revise:shown"
-                    3 -> "revise:${random.nextInt(9)}"
-                    4, 5 -> "leaves:${random.nextInt(9)}"
-                    6 -> "leaves:shown"
-                    7, 8 -> "arrives:${random.nextInt(9)}"
-                    else -> "theme"
+                    1, 2, 3 -> "revise:shown"
+                    4 -> "revise:${random.nextInt(9)}"
+                    5, 6 -> "leaves:${random.nextInt(9)}"
+                    7 -> "leaves:shown"
+                    8 -> "arrives:${random.nextInt(9)}"
+                    else -> if (random.nextInt(3) == 0) "theme" else "arrives:${random.nextInt(9)}"
                 }
-                val frames = List(14) {
+                val frames = List(16) { at ->
                     buildList {
-                        when (random.nextInt(6)) { 0, 1 -> add("scroll:${random.nextInt(-700, 701)}"); 2 -> add("scroll:${random.nextInt(-1700, 1701)}"); 3 -> add("turn:${random.nextInt(9)}") }
-                        if (random.nextInt(2) == 0) add("focus")
-                        if (random.nextInt(2) == 0) repeat(1 + random.nextInt(4)) { add(change()) }
+                        if (style == 0) { if (at == 0) add("jump:${random.nextInt(cards)}") }
+                        else when (random.nextInt(6)) { 0, 1 -> add("scroll:${random.nextInt(-700, 701)}"); 2 -> add("scroll:${random.nextInt(-1700, 1701)}"); 3 -> add("turn:${random.nextInt(9)}") }
+                        if (at > 0 && random.nextInt(2) == 0) add("focus")
+                        if (at > 0 && random.nextInt(2) == 0) repeat(if (style == 1) 1 else 1 + random.nextInt(4)) { add(change()) }
                         if (random.nextInt(4) > 0) add("prefetch:${1 + random.nextInt(4)}") else if (random.nextBoolean()) add("part:1")
                     }
                 }
-                return Plan(3 + random.nextInt(6), if (seed % 8 == 7) 0 else 1, seed % 2 == 0, seed % 5 != 4, frames)
+                return Plan(cards, if (seed % 16 == 15) 0 else 1, seed % 2 == 0, true, frames)
             }
+        }
+        private val changes = setOf("revise", "leaves", "arrives", "theme")
+        /** What a plan shows by closing: the same way Play's trace did, with no movement, with one change at a time. */
+        fun kinds(result: String): List<String> {
+            if (!result.startsWith("CLOSES")) return emptyList()
+            if (!result.startsWith("CLOSES PENDING")) return listOf("other")
+            val still = frames.all { frame -> frame.none { it.startsWith("scroll") || it.startsWith("turn") } }
+            val single = frames.all { frame -> frame.count { it.substringBefore(":") in changes } <= 1 }
+            return listOfNotNull("any", "around".takeIf { "keepAroundItems" in result }, "still".takeIf { still }, "single".takeIf { single }, "stillsingle".takeIf { still && single })
         }
     }
 
@@ -160,9 +172,9 @@ class PendingPageProbe(private val run: Int) {
     private fun Row() {
         val view = LocalView.current
         remember(view) { view.setTag(androidx.compose.foundation.R.id.compose_prefetch_scheduler, later); view }
+        val stage = stage
         pager = rememberPagerState { stage.size }
         scope = rememberCoroutineScope()
-        val stage = stage
         val ids = stage.map { it.id }
         val before = remember { Before() }
         before.shown?.takeIf { it !in ids }?.let { left ->
@@ -199,6 +211,7 @@ class PendingPageProbe(private val run: Int) {
             "theme" -> compose.runOnUiThread { dark = !dark }
             "turn" -> compose.runOnIdle { val to = value.toInt() % stage.size; scope.launch { pager.animateScrollToPage(to) } }
             "scroll" -> compose.runOnIdle { scope.launch { withFrameNanos { pager.dispatchRawDelta(value.toFloat()) } } }
+            "jump" -> compose.runOnIdle { scope.launch { pager.scrollToPage(value.toInt() % stage.size) } }
             "prefetch" -> compose.runOnIdle { later.run(value.toInt(), 1_000_000_000L) }
             "part" -> compose.runOnIdle { later.run(1, 1L) }
         }
@@ -254,48 +267,42 @@ class PendingPageProbe(private val run: Int) {
         fun get(name: String) = System.getProperty("probe.$name")
         fun put(name: String, value: Any) { System.setProperty("probe.$name", "$value") }
         if (run < EXPLORE) {
-            val found = get("found")?.toInt() ?: 0
-            if (found >= 25 || now() - start > 12 * 60_000L) return
+            if (now() - start > 11 * 60_000L) return
             plan = Plan.random(run)
             val (at, result) = play(tell = false)
-            if (result.startsWith("CLOSES OTHER")) {
-                val kind = result.substringBefore("|")
-                if (get(kind) == null) { put(kind, 1); say("PROBE|other|${plan.copy(frames = plan.frames.take(at + 1)).text()}|$result") }
-            }
-            say("PROBE|explore$run near${plan.near} field${plan.field} guard${plan.guard}|$touch at$at|$result")
-            if (result.startsWith("CLOSES PENDING")) {
-                put("found", found + 1)
-                val short = plan.copy(frames = plan.frames.take(at + 1))
-                if ((get("plan")?.let { Plan.of(it).size } ?: 9999) > short.size) { put("plan", short.text()); put("chunk", short.size / 2); put("from", 0) }
-            }
+            val short = if (at < 0) plan else plan.copy(frames = plan.frames.take(at + 1))
+            val kinds = short.kinds(result)
+            say("PROBE|explore$run style${run % 3} near${plan.near}|${kinds.joinToString("+")}|${result.substringBefore("|")}|${if (kinds.isEmpty()) "" else short.text()}")
+            kinds.forEach { kind -> if ((get("plan.$kind")?.let { Plan.of(it).size } ?: 9999) > short.size) { put("plan.$kind", short.text()); put("chunk.$kind", (short.size + 1) / 2); put("from.$kind", 0) } }
             return
         }
-        val best = Plan.of(get("plan") ?: return)
-        if (now() - start > 20 * 60_000L && get("chunk") != "0") put("chunk", 0)
-        var chunk = get("chunk").toInt()
-        var from = get("from").toInt()
+        // Each kind takes its turn at being cut down, so one slow kind holds up no other.
+        val kind = KINDS[run % KINDS.size]
+        val best = Plan.of(get("plan.$kind") ?: return)
+        if (now() - start > 20 * 60_000L && get("chunk.$kind") != "0") put("chunk.$kind", 0)
+        var chunk = get("chunk.$kind").toInt()
+        var from = get("from.$kind").toInt()
         if (chunk == 0) {
-            if (get("told") != null) return
-            put("told", "yes")
+            if (get("told.$kind") != null) return
+            put("told.$kind", "yes")
             plan = best
-            say("PROBE|smallest near${plan.near} field${plan.field} guard${plan.guard}|${plan.text()}|${play(tell = true).second}")
+            say("PROBE|smallest $kind|${plan.text()}|${play(tell = true).second}")
             return
         }
         plan = best.without(from, chunk)
         val (at, result) = play(tell = false)
-        if (result.startsWith("CLOSES PENDING")) {
-            put("plan", plan.copy(frames = plan.frames.take(at + 1)).text())
-            say("PROBE|shrink$run|${plan.text()}|$result")
-        } else from += chunk
-        if (from >= Plan.of(get("plan")).size) { chunk /= 2; from = 0 }
-        put("chunk", chunk); put("from", from)
+        val short = if (at < 0) plan else plan.copy(frames = plan.frames.take(at + 1))
+        if (kind in short.kinds(result)) put("plan.$kind", short.text()) else from += chunk
+        if (from >= Plan.of(get("plan.$kind")).size) { chunk /= 2; from = 0 }
+        put("chunk.$kind", chunk); put("from.$kind", from)
     }
 
     companion object {
         private const val EXPLORE = 6000
+        private val KINDS = listOf("any", "around", "still", "single", "stillsingle", "other")
 
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
-        fun runs(): List<Array<Any>> = List(EXPLORE + 500) { arrayOf<Any>(it) }
+        fun runs(): List<Array<Any>> = List(EXPLORE + 900) { arrayOf<Any>(it) }
     }
 }
