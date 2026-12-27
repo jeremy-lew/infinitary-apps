@@ -2,6 +2,7 @@ package com.getinfinitary.app
 
 import android.app.ActivityManager
 import android.app.Application
+import android.graphics.Rect
 import android.net.Uri
 import android.view.KeyEvent
 import android.view.View
@@ -42,6 +43,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowBuild
 import org.robolectric.shadows.ShadowLooper
@@ -55,7 +57,16 @@ import org.robolectric.shadows.ShadowWebView
 @Suppress("DEPRECATION")
 abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
     @Implements(WebView::class)
-    class Page : ShadowWebView() { var listener: WebViewCompat.WebMessageListener? = null }
+    class Page : ShadowWebView() {
+        @RealObject private lateinit var view: WebView
+        var listener: WebViewCompat.WebMessageListener? = null
+
+        /** WebView hands a focus request to Chromium, which hands it back to View; no Chromium stands here to do so. */
+        @Implementation(methodName = "requestFocus")
+        fun takesFocus(direction: Int, from: Rect?): Boolean =
+            View::class.java.getDeclaredMethod("requestFocusNoSearch", Int::class.javaPrimitiveType, Rect::class.java)
+                .apply { isAccessible = true }.invoke(view, direction, from) as Boolean
+    }
 
     @Implements(WebViewCompat::class)
     class Messages {
@@ -132,14 +143,14 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
         ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
         compose.mainClock.advanceTimeByFrame()
         compose.waitForIdle()
-        for (body in bodies()) if (drawn.add(body)) Shadow.extract<Page>(body).listener!!.onPostMessage(
+        for (body in bodies()) if (drawn.add(body)) { body.isFocusable = true; body.isFocusableInTouchMode = true; Shadow.extract<Page>(body).listener!!.onPostMessage(
             body, WebMessageCompat("""{"id":1,"message":{"type":"drawn","height":900}}"""), Uri.parse(CardBody.ORIGIN), true, NoReply,
-        )
+        ) }
     }
 
     private fun push() = computer.frame("t" to "push", "seq" to ++seq, "channel" to "inf:cards", "payload" to JsonArray(stage))
 
-    private fun at(value: String): Int = if (value == "shown") stage.indexOfFirst { it.id() == shown()?.let(::idOf) } else value.toInt() % stage.size
+    private fun at(value: String): Int = if (value == "all") -1 else if (value == "shown") stage.indexOfFirst { it.id() == shown()?.let(::idOf) } else value.toInt() % stage.size
 
     private fun chord(code: Int, alt: Boolean = false) = press(window, code, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_SHIFT_ON or
         KeyEvent.META_SHIFT_LEFT_ON or if (alt) KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON else 0)
@@ -149,7 +160,7 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
     private fun move(word: String) {
         val (name, value) = "$word:".split(":")
         when (name) {
-            "focus" -> compose.runOnUiThread { shown()?.let { it.isFocusable = true; it.isFocusableInTouchMode = true; it.requestFocus(); took = took || it.isFocused } }
+            "focus" -> compose.runOnUiThread { shown()?.let { it.requestFocus(); took = took || it.isFocused } }
             "next" -> chord(KeyEvent.KEYCODE_RIGHT_BRACKET)
             "back" -> chord(KeyEvent.KEYCODE_LEFT_BRACKET)
             "new" -> chord(KeyEvent.KEYCODE_RIGHT_BRACKET, alt = true)
@@ -291,7 +302,7 @@ abstract class HomeFocusProbe(private val run: Int) : PhoneScreenFixture() {
         /** The told rows shuffled in one fixed order, so a run cut short still holds some of every kind; then random ones. */
         fun shard(which: Int): List<Array<Any>> {
             val told = ROWS.indices.shuffled(Random(7))
-            return (told + (ROWS.size until ROWS.size + 8000)).filterIndexed { i, _ -> i % SHARDS == which }.map { arrayOf<Any>(it) }
+            return (told + (ROWS.size until ROWS.size + 24000)).filterIndexed { i, _ -> i % SHARDS == which }.map { arrayOf<Any>(it) }
         }
     }
 }
